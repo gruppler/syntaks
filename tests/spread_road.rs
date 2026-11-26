@@ -153,3 +153,29 @@ fn spread_completes_road_matches_apply_move() {
 
     eprintln!("checked {spreads_checked} spreads across {positions_walked} positions");
 }
+
+/// `is_legal` has to accept every move the generator produces, on every
+/// board size: the number of pieces a spread takes is counted from the carry
+/// limit, which is the board's size and not always 6.
+#[test]
+fn is_legal_accepts_every_generated_move_on_every_size() {
+    use syntaks::movegen::generate_moves;
+
+    let _guard = lock_size();
+    for (size, tps) in [
+        (5u8, "2,2,x,x,1/2,2,x,1,x/x,212,1,x,x/x,1,1,x,x/1,x,x,x,x 2 8"),
+        (6u8, "x2,1,21,2,2/1,2,21,1,21,2/1S,2,2,2C,2,2/21S,1,121C,x,1,12/2,2,121,1,1,1/2,x,12,x2,22S 1 28"),
+        (7u8, "x7/x7/x2,2121212,1,x3/x7/x2,1,x4/x7/x7 1 12"),
+    ] {
+        SIZE.store(size, Ordering::Release);
+        set_standard_reserves(size);
+        let parts: Vec<&str> = tps.split_whitespace().collect();
+        let pos = Position::from_tps_parts(&parts).expect("tps");
+        let mut moves = Vec::new();
+        generate_moves(&mut moves, &pos);
+        assert!(moves.iter().any(|m| m.is_spread()), "no spreads in {tps}");
+        for mv in moves {
+            assert!(pos.is_legal(mv), "{mv} is generated but not legal in {tps}");
+        }
+    }
+}

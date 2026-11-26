@@ -741,7 +741,7 @@ impl Position {
 
             let pattern = mv.pattern();
 
-            let taken = 6 - pattern.trailing_zeros();
+            let taken = Self::carry_limit() as u32 - pattern.trailing_zeros();
             if taken > self.stacks.height(mv.sq()) as u32 {
                 return false;
             }
