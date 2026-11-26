@@ -55,7 +55,7 @@ use syntaks::tinue::{self, Limits, Stats, TinueResult, TinueScope, Tt};
 
 const USAGE: &str = "usage: tinue \"<tps>\" [--scope full|tak-chain] [--max-plies N] \
                      [--max-nodes N] [--tt-bits N] [--root-move PTN] \
-                     [--prefilter-margin N] [--batch] [--quiet]";
+                     [--prefilter-margin N] [--dfpn] [--no-shorten] [--batch] [--quiet]";
 
 struct Args {
     tps: String,
@@ -67,6 +67,11 @@ struct Args {
     prefilter_margin: Option<u32>,
     quiet: bool,
     batch: bool,
+    /// Prove by df-pn over every move, then find the shortest line with the
+    /// ordinary search limited to df-pn's bound.
+    dfpn: bool,
+    /// With `dfpn`: stop at the proof.
+    no_shorten: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -80,6 +85,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         prefilter_margin: None,
         quiet: false,
         batch: false,
+        dfpn: false,
+        no_shorten: false,
     };
 
     let mut positional: Option<String> = None;
@@ -123,6 +130,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     Some(v.parse().map_err(|_| format!("bad --prefilter-margin {v:?}"))?);
             }
             "--quiet" => args.quiet = true,
+            "--dfpn" => args.dfpn = true,
+            "--no-shorten" => args.no_shorten = true,
             "--batch" => {
                 args.batch = true;
                 args.quiet = true;
@@ -231,6 +240,57 @@ fn run_batch(args: &Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Prove by df-pn, then (unless `--no-shorten`) find the shortest line with
+/// the ordinary full-scope search limited to df-pn's bound, reading the proof
+/// df-pn left in the shared table. One JSON line, with each phase's nodes and
+/// time so the two can be compared.
+fn solve_dfpn_one(pos: &Position, limits: &Limits<'_>, args: &Args) -> String {
+    use syntaks::tinue::{DfpnResult, DfpnTt};
+
+    let mut tt = Tt::new(args.tt_bits);
+    let mut dtt = DfpnTt::new(args.tt_bits);
+
+    let t0 = Instant::now();
+    let (result, stats) = tinue::solve_dfpn(pos, limits, &mut dtt, &mut tt);
+    let dfpn_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let head = format!(
+        "\"engine\":\"syntaks\",\"algo\":\"dfpn\",\"dfpn_nodes\":{},\"dfpn_ms\":{:.1}",
+        stats.nodes, dfpn_ms
+    );
+
+    let (bound, first) = match result {
+        DfpnResult::Proven { plies, first_move } => (plies, first_move),
+        DfpnResult::Disproven => return format!("{{{head},\"verdict\":\"no_tinue\"}}"),
+        DfpnResult::Aborted { reason } => {
+            return format!("{{{head},\"verdict\":\"aborted\",\"reason\":\"{reason:?}\"}}");
+        }
+    };
+    let head = format!("{head},\"verdict\":\"tinue\",\"bound\":{bound},\"first\":\"{first}\"");
+    if args.no_shorten {
+        return format!("{{{head}}}");
+    }
+
+    let shorten = Limits {
+        max_plies: bound,
+        scope: TinueScope::Full,
+        ..limits.clone()
+    };
+    let t1 = Instant::now();
+    let (result, stats) = tinue::solve_with_tt(pos, &shorten, &mut tt);
+    let id_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let tail = match result {
+        TinueResult::Tinue { plies, pv, .. } => format!(
+            "\"plies\":{plies},\"pv\":[{}]",
+            pv.iter().map(|m| format!("\"{m}\"")).collect::<Vec<_>>().join(",")
+        ),
+        other => format!("\"shorten\":\"{other:?}\""),
+    };
+    format!(
+        "{{{head},\"id_nodes\":{},\"id_ms\":{:.1},{tail}}}",
+        stats.nodes, id_ms
+    )
+}
+
 /// Solve a single TPS and render the result as one JSON line.
 fn solve_one(tps: &str, args: &Args) -> Result<String, String> {
     let size = (tps.matches('/').count() + 1) as u8;
@@ -268,6 +328,10 @@ fn solve_one(tps: &str, args: &Args) -> Result<String, String> {
         ),
         None => None,
     };
+
+    if args.dfpn {
+        return Ok(solve_dfpn_one(&pos, &limits, args));
+    }
 
     let t0 = Instant::now();
     let (result, total_nodes) = solve_verbose(&pos, &limits, args, size, root_move);

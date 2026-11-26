@@ -40,6 +40,10 @@ use crate::movegen::generate_moves;
 use crate::takmove::Move;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+#[path = "tinue_dfpn.rs"]
+mod dfpn;
+pub use dfpn::{solve_dfpn, DfpnResult, DfpnTt};
+
 const TT_DEFAULT_BITS: u32 = 20;
 
 const TT_FLAG_NOWIN: u16 = 0x4000;

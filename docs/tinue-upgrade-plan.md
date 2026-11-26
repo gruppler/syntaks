@@ -301,6 +301,77 @@ Prefer the passive form, augmented by the jump action.
 
 ---
 
+## Upgrade 2 as built — df-pn for the quiet search
+
+Decided 2026-11-26, superseding the open questions below where they differ.
+
+**Where it runs.** Full scope only. The tak-chain search is untouched: it
+resolves at a 47 ms median and is validated against Topaz. df-pn replaces the
+every-move search that follows a strict search which found nothing (PTN Ninja's
+*Find Quiet Tinuës* setting).
+
+**Two passes.** df-pn (`solve_dfpn`, `src/tinue_dfpn.rs`) proves that a win
+exists and bounds its length. The ordinary search then runs in full scope,
+limited to that bound, to find the shortest line and every winning first move.
+The UI can show "tinuë, at most N" as soon as the first pass ends.
+
+**Limits.** df-pn has no depth limit, so Nodes is its only budget. Depth
+applies to the strict phase and caps the second pass.
+
+**Tables.** df-pn has its own table (`DfpnTt`) for proof and disproof numbers;
+the existing `Tt` and its sweep sharing are unchanged. Every node df-pn proves
+is also written to `Tt` as a win within its bound, with its move, so the second
+pass and PV reconstruction read it.
+
+**Repetition.** A position already on the line being searched is a failure for
+the attacker. A disproof that leans on a repetition of a position *above* the
+node is used on that visit and not stored (each result carries the shallowest
+ply its repetitions point at). Proofs never lean on a repetition, so every
+stored proof is path-independent: the worst a path-dependent disproof can do
+is miss a win. Lines are cut at 96 plies, which is reported as an abort, never
+a disproof.
+
+**Two things that made it work**, both measured on the seven quiet tinues in
+`tests/data/quiet-tinues.txt`:
+
+- *Ask each reply whether it leaves a road only where the attacker threatens
+  one.* Asking at every defender node cost a road-in-1 scan per reply and held
+  the search to 6–8k nodes/s. 4–6× faster.
+- *Start an unsearched node at `pn = 1 + ply`.* With every new node at 1, the
+  search followed long forcing lines far past the win (a bound of 55 plies on
+  a 7-ply tinue, 1.2M nodes). Nodes fell by 1.2–20×, and bounds came to within
+  2 plies of the true length. Doubling or quadrupling the weight did not help
+  further.
+
+| quiet tinue | plies | full ID alone | df-pn | df-pn bound | second pass |
+|---|---|---|---|---|---|
+| `3b3+` (5×5) | 5 | 0.09 s | 0.33 s | 5 | 0.06 s |
+| `2e5<11` (5×5) | 7 | 6.9 s | 0.45 s | 7 | 6.0 s |
+| `Cd2` (5×5) | 7 | 37.3 s | 0.42 s | 7 | 37.3 s |
+| `Cd4` (5×5) | 7 | 6.5 s | 1.6 s | 9 | 6.3 s |
+| `b4-` (5×5) | 7 | 3.1 s | 0.18 s | 7 | 0.7 s |
+| `b4>` (5×5) | 7 | 1.9 s | 0.13 s | 7 | 1.4 s |
+| `6b3>` (6×6) | 7 | 33.0 s | 3.5 s | 7 | 28.4 s |
+
+**What this does and does not buy.** Existence is found 4–90× sooner on six of
+the seven. The second pass is not faster than the ordinary search alone: its
+cost is disproving every shorter depth, and df-pn's proofs do not help with
+that. So the total time to an exact answer is unchanged; what changes is that
+the answer "there is a tinuë, starting with this move, within N plies" arrives
+in a second or so instead of at the end.
+
+**Found on the way.** `Position::is_legal` counted a spread's pieces from a
+hard-coded carry limit of 6, so on 5×5 it rejected a spread that takes the
+whole of a 3-high stack (and on 7×7 accepted ones that take too many).
+`extend_pv_via_tt` relies on it, so PVs through such moves were cut short.
+Fixed, with a test over all three sizes.
+
+**Not done.** The wasm binding and the PTN Ninja side. A depth-limited df-pn
+for the second pass (to disprove the shorter depths by proof numbers too) is
+the obvious next experiment.
+
+---
+
 ## Testing strategy
 
 - `../topaz-tinue-web` = correctness oracle for restricted mode (must match exactly).

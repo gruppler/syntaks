@@ -5,7 +5,8 @@
 use crate::board::{set_standard_reserves, Position};
 use crate::core::{Player, SIZE};
 use crate::tinue::{
-    self, AbortReason, DefenseKind, FlatOutcome, Limits, MoveScoreKind, TinueResult, TinueScope, Tt,
+    self, AbortReason, DefenseKind, DfpnResult, DfpnTt, FlatOutcome, Limits, MoveScoreKind,
+    TinueResult, TinueScope, Tt,
 };
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
@@ -51,6 +52,40 @@ struct SolveResponse {
     nodes: u64,
 }
 
+/// What [`TinueSolver::prove`] found.
+#[derive(Serialize)]
+#[serde(tag = "kind")]
+enum ProveOutcome {
+    /// A forced road win exists within `plies`, starting with `first_move`.
+    /// Not necessarily the shortest: follow with `solve_at_depth` in full
+    /// scope, up to `plies`, for the shortest line and every winning move.
+    #[serde(rename = "proven")]
+    Proven { plies: u32, first_move: String },
+    /// No forced road win at any depth.
+    #[serde(rename = "disproven")]
+    Disproven,
+    /// The node budget ran out (`"nodes"`) or a line passed the length cap
+    /// (`"depth"`). Call again to carry on from where it stopped.
+    #[serde(rename = "aborted")]
+    Aborted { reason: &'static str },
+    #[serde(rename = "error")]
+    Error { message: String },
+}
+
+#[derive(Serialize)]
+struct ProveResponse {
+    outcome: ProveOutcome,
+    nodes: u64,
+}
+
+fn abort_reason_str(reason: AbortReason) -> &'static str {
+    match reason {
+        AbortReason::Cancelled => "cancelled",
+        AbortReason::Nodes => "nodes",
+        AbortReason::Depth => "depth",
+    }
+}
+
 fn parse_max_nodes(max_nodes: f64) -> u64 {
     if max_nodes <= 0.0 || !max_nodes.is_finite() {
         u64::MAX
@@ -78,11 +113,7 @@ fn build_response(result: TinueResult, stats: tinue::Stats) -> SolveResponse {
             reason,
             searched_plies,
         } => SolveOutcome::Aborted {
-            reason: match reason {
-                AbortReason::Cancelled => "cancelled",
-                AbortReason::Nodes => "nodes",
-                AbortReason::Depth => "depth",
-            },
+            reason: abort_reason_str(reason),
             searched_plies,
         },
     };
@@ -244,6 +275,10 @@ pub fn solve_tinue(
 #[wasm_bindgen]
 pub struct TinueSolver {
     tt: Tt,
+    /// df-pn's own table, made on the first [`TinueSolver::prove`]: most
+    /// sessions never search every move, and it is as large as `tt`.
+    dfpn: Option<DfpnTt>,
+    bits: u32,
 }
 
 #[wasm_bindgen]
@@ -258,12 +293,61 @@ impl TinueSolver {
         let bits = bits.clamp(10, 28);
         TinueSolver {
             tt: Tt::new(bits),
+            dfpn: None,
+            bits,
         }
     }
 
     /// Wipe the cached entries without reallocating.
     pub fn clear(&mut self) {
         self.tt.clear();
+        self.dfpn = None;
+    }
+
+    /// Prove or disprove a forced road win at `tps` over every legal move,
+    /// by df-pn. Much faster than `solve` in full scope at showing that a
+    /// win exists, but it bounds the win's length rather than finding the
+    /// shortest: see [`ProveOutcome::Proven`].
+    ///
+    /// `max_nodes` is the budget for this call (0 / NaN / negative = none).
+    /// The search has no depth limit and keeps its progress in this solver,
+    /// so calling again with the same position carries on. Give it a budget
+    /// and call it in a loop to report progress and to be able to stop.
+    ///
+    /// Returns `{ outcome: { kind, ... }, nodes }`.
+    pub fn prove(&mut self, tps: &str, size: u8, max_nodes: f64) -> JsValue {
+        let pos = match parse_position(tps, size) {
+            Ok(p) => p,
+            Err(message) => {
+                return to_js(&ProveResponse {
+                    outcome: ProveOutcome::Error { message },
+                    nodes: 0,
+                });
+            }
+        };
+        let limits = Limits {
+            max_nodes: parse_max_nodes(max_nodes),
+            ..Default::default()
+        };
+        let bits = self.bits;
+        // Capped at 2^20 entries (24 MB): a sweep-sized `tt` is 64 MB, and a
+        // second table that size is more than a browser tab should be asked for.
+        let dfpn = self.dfpn.get_or_insert_with(|| DfpnTt::new(bits.min(20)));
+        let (result, stats) = tinue::solve_dfpn(&pos, &limits, dfpn, &mut self.tt);
+        let outcome = match result {
+            DfpnResult::Proven { plies, first_move } => ProveOutcome::Proven {
+                plies,
+                first_move: first_move.to_string(),
+            },
+            DfpnResult::Disproven => ProveOutcome::Disproven,
+            DfpnResult::Aborted { reason } => ProveOutcome::Aborted {
+                reason: abort_reason_str(reason),
+            },
+        };
+        to_js(&ProveResponse {
+            outcome,
+            nodes: stats.nodes,
+        })
     }
 
     /// Solve a position reusing this solver's TT. Same return shape as the
