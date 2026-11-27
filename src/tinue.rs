@@ -343,6 +343,12 @@ pub struct Limits<'a> {
     /// — for any explicit single-position solve, where correctness outranks
     /// speed. It exists for best-effort full-game marking only.
     pub prefilter_margin: Option<u32>,
+    /// Root moves to try first when looking for the other winning first
+    /// moves (`find_all_winners`). That search stops when the node budget
+    /// does, so on a hard position the list is partial, and these are the
+    /// moves that must not be the ones left out: a sweep passes the move
+    /// that was actually played, so that it gets its mark if it wins.
+    pub try_first: &'a [Move],
 }
 
 impl Default for Limits<'_> {
@@ -354,6 +360,7 @@ impl Default for Limits<'_> {
             find_all_winners: true,
             scope: TinueScope::Full,
             prefilter_margin: None,
+            try_first: &[],
         }
     }
 }
@@ -395,6 +402,8 @@ struct Searcher<'a, 'b> {
     /// fresh `Vec` per call would dominate the search. It never recurses, so
     /// a single buffer swapped out with `mem::take` is safe.
     threat_buf: Vec<Move>,
+    /// See [`Limits::try_first`].
+    try_first: &'a [Move],
 }
 
 /// Whether the side to move can place a piece without ending the game: at
@@ -438,6 +447,7 @@ impl<'a, 'b> Searcher<'a, 'b> {
             aborted: false,
             tt,
             threat_buf: Vec::with_capacity(128),
+            try_first: limits.try_first,
         }
     }
 
@@ -601,6 +611,16 @@ impl<'a, 'b> Searcher<'a, 'b> {
     ) {
         let mut moves = Vec::with_capacity(64);
         generate_moves(&mut moves, pos);
+
+        // The asked-for moves first, in the order given, so the budget
+        // running out cannot be what leaves them off the list.
+        let mut front = 0;
+        for &wanted in self.try_first {
+            if let Some(found) = moves[front..].iter().position(|&m| m == wanted) {
+                moves.swap(front, front + found);
+                front += 1;
+            }
+        }
 
         for &mv in &moves {
             if mv == primary {

@@ -4,6 +4,7 @@
 
 use crate::board::{set_standard_reserves, Position};
 use crate::core::{Player, SIZE};
+use crate::takmove::Move;
 use crate::tinue::{
     self, AbortReason, DefenseKind, DfpnResult, DfpnTt, FlatOutcome, Limits, MoveScoreKind,
     TinueResult, TinueScope, Tt,
@@ -363,6 +364,10 @@ impl TinueSolver {
     ///
     /// Entries stored under different `scope` values live in separate TT
     /// namespaces, so flipping the scope mid-sweep is safe.
+    ///
+    /// `try_first` is a space-separated list of moves, in PTN, to check
+    /// first when listing the winning first moves: pass the move that was
+    /// played from this position so a spent budget cannot leave it out.
     pub fn solve(
         &mut self,
         tps: &str,
@@ -371,6 +376,7 @@ impl TinueSolver {
         max_nodes: f64,
         scope: Option<String>,
         prefilter_margin: f64,
+        try_first: Option<String>,
     ) -> JsValue {
         let pos = match parse_position(tps, size) {
             Ok(p) => p,
@@ -380,11 +386,20 @@ impl TinueSolver {
             Ok(s) => s,
             Err(message) => return error_response(message),
         };
+        // Parsed after the position, since move syntax follows the board
+        // size it sets. A move that does not parse is left out.
+        let try_first: Vec<Move> = try_first
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .filter_map(|m| m.parse().ok())
+            .collect();
         let limits = Limits {
             max_plies,
             max_nodes: parse_max_nodes(max_nodes),
             scope,
             prefilter_margin: parse_prefilter_margin(prefilter_margin),
+            try_first: &try_first,
             ..Default::default()
         };
         let (result, stats) = tinue::solve_with_tt(&pos, &limits, &mut self.tt);
