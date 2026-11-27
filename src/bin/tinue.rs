@@ -358,6 +358,19 @@ fn solve_one(tps: &str, args: &Args) -> Result<String, String> {
         _ => String::new(),
     };
 
+    // Every winning first move found (one, with `--one-winner`).
+    let winners = match &result {
+        TinueResult::Tinue {
+            winning_first_moves,
+            ..
+        } => winning_first_moves
+            .iter()
+            .map(|m| format!("\"{m}\""))
+            .collect::<Vec<_>>()
+            .join(","),
+        _ => String::new(),
+    };
+
     // `road_distance` is reported as a diagnostic — it drives the sweep
     // pre-filter, and having it on every line makes it possible to select
     // contested positions when building differential-test sets.
@@ -372,7 +385,7 @@ fn solve_one(tps: &str, args: &Args) -> Result<String, String> {
     Ok(format!(
         "{{\"engine\":\"syntaks\",\"size\":{size},\"scope\":\"{}\",\"verdict\":\"{verdict}\",\
          \"plies\":{plies},\"nodes\":{total_nodes},\"ms\":{ms:.3},\
-         \"road_distance\":{road_distance},\"pv\":[{pv}]}}",
+         \"road_distance\":{road_distance},\"pv\":[{pv}],\"winners\":[{winners}]}}",
         args.scope.as_str()
     ))
 }
