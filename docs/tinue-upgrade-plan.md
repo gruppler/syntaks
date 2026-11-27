@@ -343,22 +343,48 @@ a disproof.
   2 plies of the true length. Doubling or quadrupling the weight did not help
   further.
 
-| quiet tinue | plies | full ID alone | df-pn | df-pn bound | second pass |
-|---|---|---|---|---|---|
-| `3b3+` (5×5) | 5 | 0.09 s | 0.33 s | 5 | 0.06 s |
-| `2e5<11` (5×5) | 7 | 6.9 s | 0.45 s | 7 | 6.0 s |
-| `Cd2` (5×5) | 7 | 37.3 s | 0.42 s | 7 | 37.3 s |
-| `Cd4` (5×5) | 7 | 6.5 s | 1.6 s | 9 | 6.3 s |
-| `b4-` (5×5) | 7 | 3.1 s | 0.18 s | 7 | 0.7 s |
-| `b4>` (5×5) | 7 | 1.9 s | 0.13 s | 7 | 1.4 s |
-| `6b3>` (6×6) | 7 | 33.0 s | 3.5 s | 7 | 28.4 s |
+Measured again on 2026-11-27, with the last-three-plies rule below in place.
+Times in seconds; "one winner" is what PTN Ninja's single-position search
+asks for (`find_all_winners` off).
 
-**What this does and does not buy.** Existence is found 4–90× sooner on six of
-the seven. The second pass is not faster than the ordinary search alone: its
-cost is disproving every shorter depth, and df-pn's proofs do not help with
-that. So the total time to an exact answer is unchanged; what changes is that
-the answer "there is a tinuë, starting with this move, within N plies" arrives
-in a second or so instead of at the end.
+| quiet tinue | plies | full ID, one winner | df-pn | second pass, one winner | second pass, all winners |
+|---|---|---|---|---|---|
+| `3b3+` (5×5) | 5 | 0.06 | 0.31 | 0.0001 | 0.01 |
+| `2e5<11` (5×5) | 7 | 4.6 | 0.44 | 0.06 | 4.2 |
+| `Cd2` (5×5) | 7 | 3.3 | 0.36 | 0.17 | 26.0 |
+| `Cd4` (5×5) | 7 | 1.1 | 1.7 | 0.06 | 4.8 |
+| `b4-` (5×5) | 7 | 2.7 | 0.20 | 0.01 | 0.39 |
+| `b4>` (5×5) | 7 | 1.1 | 0.18 | 0.02 | 1.0 |
+| `6b3>` (6×6) | 7 | 5.4 | 4.3 | 0.23 | 12.3 |
+
+**What this buys.** With one winner asked for, df-pn plus the second pass
+gives the exact shortest line in 0.2–4.5 s, where the full search alone takes
+0.06–5.4 s: 5–13× sooner on four of the seven, about level on the 6×6 one, and
+slower on the two the full search already finds in about a second. The second
+pass is nearly free, because df-pn's proof is in the table when the search
+reaches the proven depth and ruling out the shorter depths is cheap.
+
+**Correction.** The first write-up of this section said the second pass took
+as long as the full search alone. That was measured with `find_all_winners`
+on, the CLI's default. Listing every winning first move at the proven depth
+means refuting every other root move one ply short of it, and that, not
+finding the shortest line, is what costs: 0.4–26 s against 0.01–0.23 s. It is
+the same cost the streaming path in PTN Ninja already avoids. Only sweeps ask
+for every winner.
+
+**Two experiments on the second pass** (2026-11-27):
+
+- *A depth-limited df-pn*, asking for a win within two plies fewer until there
+  is none. Correct on all seven, but 0.1–1.8 s against the ordinary search's
+  0.01–0.26 s for the same job. Not kept. Disproving has to refute every
+  attacker move, which leaves proof numbers nothing to choose between.
+- *The last-three-plies rule.* With three plies left in the full scope, a move
+  that threatens no road cannot win in time if the defender has a harmless
+  reply, and a placement that does not end the game is one
+  (`has_spare_placement`: two pieces in hand, two empty squares, past the
+  swap). Kept. It cut the full search's time by 1.3–2× on the seven above and
+  2× over 7,100 random positions at depth 5 (nodes by 12×; the threat check
+  itself is most of what remains), with no change in any verdict or length.
 
 **Found on the way.** `Position::is_legal` counted a spread's pieces from a
 hard-coded carry limit of 6, so on 5×5 it rejected a spread that takes the
@@ -366,9 +392,10 @@ whole of a 3-high stack (and on 7×7 accepted ones that take too many).
 `extend_pv_via_tt` relies on it, so PVs through such moves were cut short.
 Fixed, with a test over all three sizes.
 
-**Not done.** The wasm binding and the PTN Ninja side. A depth-limited df-pn
-for the second pass (to disprove the shorter depths by proof numbers too) is
-the obvious next experiment.
+**Still open.** Listing every winner in a sweep's quiet pass is the remaining
+cost; checking only the move that was played would serve auto-marking. The
+threat check behind the last-three-plies rule scans every move of the child
+position and could be made a bitboard test for placements.
 
 ---
 

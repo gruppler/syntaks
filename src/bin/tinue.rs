@@ -55,7 +55,7 @@ use syntaks::tinue::{self, Limits, Stats, TinueResult, TinueScope, Tt};
 
 const USAGE: &str = "usage: tinue \"<tps>\" [--scope full|tak-chain] [--max-plies N] \
                      [--max-nodes N] [--tt-bits N] [--root-move PTN] \
-                     [--prefilter-margin N] [--dfpn] [--no-shorten] [--batch] [--quiet]";
+                     [--prefilter-margin N] [--dfpn] [--no-shorten] [--one-winner] [--batch] [--quiet]";
 
 struct Args {
     tps: String,
@@ -72,6 +72,9 @@ struct Args {
     dfpn: bool,
     /// With `dfpn`: stop at the proof.
     no_shorten: bool,
+    /// Report one winning first move instead of searching for all of them,
+    /// which at the proven depth costs far more than finding the first.
+    one_winner: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
@@ -87,6 +90,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         batch: false,
         dfpn: false,
         no_shorten: false,
+        one_winner: false,
     };
 
     let mut positional: Option<String> = None;
@@ -132,6 +136,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--quiet" => args.quiet = true,
             "--dfpn" => args.dfpn = true,
             "--no-shorten" => args.no_shorten = true,
+            "--one-winner" => args.one_winner = true,
             "--batch" => {
                 args.batch = true;
                 args.quiet = true;
@@ -273,6 +278,7 @@ fn solve_dfpn_one(pos: &Position, limits: &Limits<'_>, args: &Args) -> String {
     let shorten = Limits {
         max_plies: bound,
         scope: TinueScope::Full,
+        find_all_winners: !args.one_winner,
         ..limits.clone()
     };
     let t1 = Instant::now();
@@ -310,6 +316,7 @@ fn solve_one(tps: &str, args: &Args) -> Result<String, String> {
 
     let mut limits = Limits {
         scope: args.scope,
+        find_all_winners: !args.one_winner,
         ..Default::default()
     };
     if let Some(mp) = args.max_plies {
