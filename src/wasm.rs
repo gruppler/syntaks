@@ -439,6 +439,50 @@ impl TinueSolver {
         to_jsvalue(build_response(result, stats))
     }
 
+    /// Whether one root move wins within `depth` plies: a search of that
+    /// move alone, with everything below it searched as usual. Same return
+    /// shape as `solve_at_depth`.
+    ///
+    /// For listing the other winning first moves once a tinue is known:
+    /// call it for each candidate at the tinue's length. Costs little for a
+    /// move that wins (the table is warm) or, in tak-chain scope, for one
+    /// that threatens nothing; a move that has to be refuted costs a search.
+    pub fn solve_root_move(
+        &mut self,
+        tps: &str,
+        size: u8,
+        depth: u32,
+        max_nodes: f64,
+        scope: Option<String>,
+        root_move: &str,
+    ) -> JsValue {
+        let pos = match parse_position(tps, size) {
+            Ok(p) => p,
+            Err(message) => return error_response(message),
+        };
+        let scope = match parse_scope(scope) {
+            Ok(s) => s,
+            Err(message) => return error_response(message),
+        };
+        let mv: Move = match root_move.trim().parse() {
+            Ok(m) => m,
+            Err(_) => return error_response(format!("unknown move {root_move:?}")),
+        };
+        if !pos.is_legal(mv) {
+            return error_response(format!("illegal move {root_move:?}"));
+        }
+        let limits = Limits {
+            max_plies: depth,
+            max_nodes: parse_max_nodes(max_nodes),
+            find_all_winners: false,
+            scope,
+            ..Default::default()
+        };
+        let (result, stats) =
+            tinue::solve_one_depth_root_move(&pos, depth, &mut self.tt, &limits, mv);
+        to_jsvalue(build_response(result, stats))
+    }
+
     /// Score every legal move at `tps` against the warm TT from
     /// `attacker`'s perspective (`attacker_p1 = true` → P1 is attacker).
     /// Pure TT lookup — no fresh search. Run a `solve`/`solve_at_depth`
