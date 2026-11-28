@@ -61,7 +61,12 @@ enum ProveOutcome {
     /// Not necessarily the shortest: follow with `solve_at_depth` in full
     /// scope, up to `plies`, for the shortest line and every winning move.
     #[serde(rename = "proven")]
-    Proven { plies: u32, first_move: String },
+    /// `pv` is one winning line, starting with `first_move`.
+    Proven {
+        plies: u32,
+        first_move: String,
+        pv: Vec<String>,
+    },
     /// No forced road win at any depth.
     #[serde(rename = "disproven")]
     Disproven,
@@ -336,9 +341,14 @@ impl TinueSolver {
         let dfpn = self.dfpn.get_or_insert_with(|| DfpnTt::new(bits.min(20)));
         let (result, stats) = tinue::solve_dfpn(&pos, &limits, dfpn, &mut self.tt);
         let outcome = match result {
-            DfpnResult::Proven { plies, first_move } => ProveOutcome::Proven {
+            DfpnResult::Proven {
+                plies,
+                first_move,
+                pv,
+            } => ProveOutcome::Proven {
                 plies,
                 first_move: first_move.to_string(),
+                pv: pv.iter().map(|m| m.to_string()).collect(),
             },
             DfpnResult::Disproven => ProveOutcome::Disproven,
             DfpnResult::Aborted { reason } => ProveOutcome::Aborted {

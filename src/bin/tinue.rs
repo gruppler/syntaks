@@ -264,7 +264,9 @@ fn solve_dfpn_one(pos: &Position, limits: &Limits<'_>, args: &Args) -> String {
     );
 
     let (bound, first) = match result {
-        DfpnResult::Proven { plies, first_move } => (plies, first_move),
+        DfpnResult::Proven {
+            plies, first_move, ..
+        } => (plies, first_move),
         DfpnResult::Disproven => return format!("{{{head},\"verdict\":\"no_tinue\"}}"),
         DfpnResult::Aborted { reason } => {
             return format!("{{{head},\"verdict\":\"aborted\",\"reason\":\"{reason:?}\"}}");

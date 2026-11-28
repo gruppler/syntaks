@@ -139,7 +139,15 @@ pub enum DfpnResult {
     /// length (odd), and `first_move` begins one winning line. The parent
     /// module's table now holds the proof, so a search there limited to
     /// `plies` finds the shortest line.
-    Proven { plies: u32, first_move: Move },
+    ///
+    /// `pv` is the proof's own line, at most `plies` long and starting with
+    /// `first_move`; it can stop short where the table has since lost a
+    /// position.
+    Proven {
+        plies: u32,
+        first_move: Move,
+        pv: Vec<Move>,
+    },
     /// The attacker has no forced road win, at any depth.
     Disproven,
     /// The budget ran out or the search was cancelled. The table keeps what
@@ -210,6 +218,36 @@ fn past(second: u32) -> u32 {
 }
 
 impl Dfpn<'_, '_, '_> {
+    /// The line the proof at `pos` follows: the attacker's proven move at
+    /// each of their turns, and the reply that holds out longest at each of
+    /// the defender's.
+    fn proof_line(&mut self, pos: &Position, first: Move, max_len: usize) -> Vec<Move> {
+        let attacker = self.searcher.attacker;
+        let mut pv = vec![first];
+        let mut cur = pos.apply_move(first);
+        while pv.len() < max_len && !cur.has_road(attacker) && !cur.has_road(attacker.flip()) {
+            let stored = match self.dtt.probe(self.key(&cur)) {
+                Some(e) if e.pn == 0 => Move::from_raw(e.best_move),
+                _ => None,
+            };
+            // The position before the road is settled on the spot and never
+            // stored, so the last move is found here.
+            let next = match stored {
+                Some(mv) => Some(mv),
+                None if cur.stm() == attacker => self.searcher.road_in_1_move(&cur),
+                None => None,
+            };
+            match next {
+                Some(mv) if cur.is_legal(mv) => {
+                    pv.push(mv);
+                    cur = cur.apply_move(mv);
+                }
+                _ => break,
+            }
+        }
+        pv
+    }
+
     #[inline]
     fn key(&self, pos: &Position) -> u64 {
         // The attacker namespace alone: this table is full scope only.
@@ -567,6 +605,7 @@ pub fn solve_dfpn<'a>(
             Some(first_move) => DfpnResult::Proven {
                 plies: u32::from(ret.plies),
                 first_move,
+                pv: search.proof_line(pos, first_move, usize::from(ret.plies)),
             },
             // A proof with no move would be a bug; claim nothing.
             None => DfpnResult::Aborted {

@@ -50,8 +50,21 @@ fn prove_then_shorten(
     };
     let (result, _) = solve_dfpn(pos, &limits, &mut dtt, &mut tt);
     let bound = match result {
-        DfpnResult::Proven { plies, first_move } => {
+        DfpnResult::Proven {
+            plies,
+            first_move,
+            pv,
+        } => {
             assert!(pos.is_legal(first_move), "illegal first move for {tps}");
+            // The proof's line plays out to the attacker's road.
+            assert_eq!(pv.first(), Some(&first_move), "pv start for {tps}");
+            assert!(pv.len() as u32 <= plies, "pv longer than bound for {tps}");
+            let mut cur = pos.clone();
+            for &mv in &pv {
+                assert!(cur.is_legal(mv), "illegal pv move {mv} for {tps}");
+                cur = cur.apply_move(mv);
+            }
+            assert!(cur.has_road(pos.stm()), "pv ends without a road for {tps}");
             assert_eq!(plies % 2, 1, "a win for the side to move is odd: {tps}");
             plies
         }
