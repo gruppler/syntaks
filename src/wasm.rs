@@ -322,7 +322,18 @@ impl TinueSolver {
     /// and call it in a loop to report progress and to be able to stop.
     ///
     /// Returns `{ outcome: { kind, ... }, nodes }`.
-    pub fn prove(&mut self, tps: &str, size: u8, max_nodes: f64, scope: Option<String>) -> JsValue {
+    ///
+    /// `within`, where given, looks only for a win of at most that many
+    /// plies: ask again two below each proof to shorten a win. "Disproven"
+    /// then means only that there is none that short.
+    pub fn prove(
+        &mut self,
+        tps: &str,
+        size: u8,
+        max_nodes: f64,
+        scope: Option<String>,
+        within: Option<u32>,
+    ) -> JsValue {
         let scope = match parse_scope(scope) {
             Ok(s) => s,
             Err(message) => {
@@ -350,7 +361,7 @@ impl TinueSolver {
         // Capped at 2^20 entries (24 MB): a sweep-sized `tt` is 64 MB, and a
         // second table that size is more than a browser tab should be asked for.
         let dfpn = self.dfpn.get_or_insert_with(|| DfpnTt::new(bits.min(20)));
-        let (result, stats) = tinue::solve_dfpn(&pos, &limits, dfpn, &mut self.tt);
+        let (result, stats) = tinue::solve_dfpn_within(&pos, &limits, within, dfpn, &mut self.tt);
         let outcome = match result {
             DfpnResult::Proven {
                 plies,
