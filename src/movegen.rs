@@ -65,6 +65,20 @@ fn do_spreads(dst: &mut Vec<Move>, sq: Square, dir: Direction, lsb: u16, mut pat
 }
 
 fn generate_spreads(dst: &mut Vec<Move>, pos: &Position) {
+    generate_spreads_where(dst, pos, |_, _, _| true);
+}
+
+/// The spreads of the side to move along each line `keep` accepts. A line is
+/// a stack, a direction and the number of squares a spread that way can
+/// reach, the square of a wall it would flatten included. Appends to `dst`.
+///
+/// For a caller that can rule whole lines out, which is far cheaper than
+/// generating their spreads and ruling those out one by one.
+pub fn generate_spreads_where(
+    dst: &mut Vec<Move>,
+    pos: &Position,
+    mut keep: impl FnMut(Square, Direction, u32) -> bool,
+) {
     let carry_limit = Position::carry_limit();
     for sq in pos.player_bb(pos.stm()) {
         let top = pos.stacks().top(sq).unwrap();
@@ -83,7 +97,17 @@ fn generate_spreads(dst: &mut Vec<Move>, pos: &Position) {
 
             let mut limit: u16 = 1 << carry_limit;
 
-            match pos.stacks().top(hit_sq) {
+            let hit = pos.stacks().top(hit_sq);
+            let reach = match hit {
+                Some(PieceType::Wall) if top == PieceType::Capstone => dist,
+                Some(PieceType::Wall | PieceType::Capstone) => dist - 1,
+                _ => dist,
+            };
+            if reach == 0 || !keep(sq, dir, u32::from(reach).min(u32::from(max))) {
+                continue;
+            }
+
+            match hit {
                 Some(PieceType::Wall) => {
                     if top == PieceType::Capstone {
                         // Can smash - generate spreads here with msb set

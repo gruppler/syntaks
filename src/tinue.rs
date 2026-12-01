@@ -485,23 +485,51 @@ impl<'a, 'b> Searcher<'a, 'b> {
 
         let stm = pos.stm();
         let roads = pos.roads(stm);
+        let has_road = crate::road::has_road;
 
-        let mut buf = std::mem::take(&mut self.threat_buf);
-        generate_moves(&mut buf, pos);
-
+        // No move list is built. A flat or capstone on an empty square adds
+        // exactly that square, so the placements are asked of the empty
+        // squares directly, and only where filling every one of them at once
+        // would make a road. In the opening the piece placed is the
+        // opponent's, and no road is two plies away.
         let mut found = None;
-        for &mv in &buf {
-            let completes = if mv.is_spread() {
-                pos.spread_completes_road(mv)
-            } else if mv.pt() == PieceType::Wall {
-                false
-            } else {
-                crate::road::has_road(roads.with_sq(mv.sq()))
-            };
-            if completes {
-                found = Some(mv);
-                break;
+        if pos.ply() >= 2 {
+            let flats = pos.flats_in_hand(stm) > 0;
+            if flats || pos.caps_in_hand(stm) > 0 {
+                let empty = pos.occ().cmpl();
+                if has_road(roads | empty) {
+                    let pt = if flats {
+                        PieceType::Flat
+                    } else {
+                        PieceType::Capstone
+                    };
+                    found = empty
+                        .into_iter()
+                        .find(|&sq| has_road(roads.with_sq(sq)))
+                        .map(|sq| Move::placement(pt, sq));
+                }
             }
+        }
+
+        // A spread changes only the squares it can reach along its line and
+        // the one it leaves, which a wall moving off its own flat turns into
+        // a road square. Where no road exists even with all of those at
+        // once, none of the line's spreads makes one, and they are never
+        // generated. Scanning every spread of every stack was most of the
+        // tak-chain search's time.
+        let mut buf = std::mem::take(&mut self.threat_buf);
+        if found.is_none() && pos.ply() >= 2 {
+            buf.clear();
+            crate::movegen::generate_spreads_where(&mut buf, pos, |sq, dir, reach| {
+                let mut bb = Bitboard::empty().with_sq(sq);
+                let mut line = bb;
+                for _ in 0..reach {
+                    bb = bb.shift(dir);
+                    line = line | bb;
+                }
+                has_road(roads | line)
+            });
+            found = buf.iter().copied().find(|&mv| pos.spread_completes_road(mv));
         }
 
         self.threat_buf = buf;
