@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use syntaks::board::{set_standard_reserves, Position};
 use syntaks::core::SIZE;
 use syntaks::tinue::{
-    solve_dfpn, solve_with_tt, DfpnResult, DfpnTt, Limits, TinueResult, TinueScope, Tt,
+    solve_dfpn, solve_dfpn_within, solve_with_tt, DfpnResult, DfpnTt, Limits, TinueResult, TinueScope, Tt,
 };
 
 static SIZE_LOCK: Mutex<()> = Mutex::new(());
@@ -311,4 +311,92 @@ fn proves_a_deep_tak_chain_tinue() {
     let pos = position(6, tps);
     let bound = prove_tak_chain(&pos, 100_000, &mut Tt::new(20), tps);
     assert!(bound.is_some_and(|b| b >= 15), "{bound:?}");
+}
+
+/// Asked for a win within a bound, df-pn finds one no longer than that where
+/// the labelled length fits, and none where the bound is two plies short.
+#[test]
+fn a_bound_on_the_length_is_kept() {
+    let _guard = lock_size();
+    let mut checked = 0;
+    for (fixture, skip) in [(PUZZLES, 0), (QUIET, 1)] {
+        for (size, expected, tps) in cases(fixture, skip) {
+            if !(3..=5).contains(&expected) {
+                continue;
+            }
+            let pos = position(size, tps);
+            let limits = Limits {
+                max_nodes: 5_000_000,
+                ..Default::default()
+            };
+            let within = |plies| {
+                solve_dfpn_within(&pos, &limits, Some(plies), &mut DfpnTt::new(20), &mut Tt::new(20)).0
+            };
+            match within(expected) {
+                DfpnResult::Proven { plies, pv, .. } => {
+                    assert_eq!(plies, expected, "length within the bound for {tps}");
+                    assert!(pv.len() as u32 <= plies, "pv longer than the bound for {tps}");
+                }
+                other => panic!("no win within {expected} for {tps}: {other:?}"),
+            }
+            let short = within(expected - 2);
+            assert!(
+                matches!(short, DfpnResult::Disproven),
+                "a win within {} for {tps}: {short:?}",
+                expected - 2
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no cases");
+}
+
+/// One table serves searches with different bounds without one reading
+/// another's results as its own.
+#[test]
+fn bounds_share_a_table() {
+    let _guard = lock_size();
+    let (size, expected, tps) = cases(PUZZLES, 0)
+        .into_iter()
+        .find(|&(_, plies, _)| plies == 5)
+        .expect("a 5-ply puzzle");
+    let pos = position(size, tps);
+    let limits = Limits::default();
+    let mut tt = Tt::new(20);
+    let mut dtt = DfpnTt::new(20);
+    for bound in [3, 5, 3, 7, 5] {
+        let (result, _) = solve_dfpn_within(&pos, &limits, Some(bound), &mut dtt, &mut tt);
+        if bound < expected {
+            assert!(matches!(result, DfpnResult::Disproven), "within {bound}: {result:?}");
+        } else {
+            assert!(
+                matches!(result, DfpnResult::Proven { plies, .. } if plies <= bound),
+                "within {bound}: {result:?}"
+            );
+        }
+    }
+}
+
+/// Boris's Puzzle 4 again: its shortest win is 11 plies and not a tak chain,
+/// since the second move threatens nothing. Minutes long, so not run by
+/// default.
+#[test]
+#[ignore]
+fn shortens_a_tak_chain_tinue_to_a_quieter_one() {
+    let _guard = lock_size();
+    let tps = "x,12,x,2,2,1/1,1221,11,x,2S,2/x,2,22C,x2,2/2,x,221,x,1211C,x/2,12S,1,1,1,11/2,2,x2,1,x 1 25";
+    let pos = position(6, tps);
+    let limits = Limits {
+        max_nodes: 2_000_000,
+        ..Default::default()
+    };
+    let (result, _) =
+        solve_dfpn_within(&pos, &limits, Some(13), &mut DfpnTt::new(20), &mut Tt::new(20));
+    match result {
+        DfpnResult::Proven { plies, first_move, .. } => {
+            assert_eq!(plies, 11);
+            assert_eq!(first_move.to_string(), "3e3+21");
+        }
+        other => panic!("{other:?}"),
+    }
 }

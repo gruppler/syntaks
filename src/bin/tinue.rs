@@ -55,7 +55,7 @@ use syntaks::tinue::{self, Limits, Stats, TinueResult, TinueScope, Tt};
 
 const USAGE: &str = "usage: tinue \"<tps>\" [--scope full|tak-chain] [--max-plies N] \
                      [--max-nodes N] [--tt-bits N] [--root-move PTN] \
-                     [--prefilter-margin N] [--dfpn] [--no-shorten] [--one-winner] [--batch] [--quiet]";
+                     [--prefilter-margin N] [--dfpn] [--within N] [--no-shorten] [--one-winner] [--batch] [--quiet]";
 
 struct Args {
     tps: String,
@@ -70,6 +70,8 @@ struct Args {
     /// Prove by df-pn over every move, then find the shortest line with the
     /// ordinary search limited to df-pn's bound.
     dfpn: bool,
+    /// With `dfpn`: look only for a win of at most this many plies.
+    within: Option<u32>,
     /// With `dfpn`: stop at the proof.
     no_shorten: bool,
     /// Report one winning first move instead of searching for all of them,
@@ -89,6 +91,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         quiet: false,
         batch: false,
         dfpn: false,
+        within: None,
         no_shorten: false,
         one_winner: false,
     };
@@ -135,6 +138,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             "--quiet" => args.quiet = true,
             "--dfpn" => args.dfpn = true,
+            "--within" => {
+                let v = next("--within")?;
+                args.within = Some(v.parse().map_err(|_| format!("bad --within {v:?}"))?);
+            }
             "--no-shorten" => args.no_shorten = true,
             "--one-winner" => args.one_winner = true,
             "--batch" => {
@@ -256,7 +263,8 @@ fn solve_dfpn_one(pos: &Position, limits: &Limits<'_>, args: &Args) -> String {
     let mut dtt = DfpnTt::new(args.tt_bits);
 
     let t0 = Instant::now();
-    let (result, stats) = tinue::solve_dfpn(pos, limits, &mut dtt, &mut tt);
+    let within = args.within;
+    let (result, stats) = tinue::solve_dfpn_within(pos, limits, within, &mut dtt, &mut tt);
     let dfpn_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let head = format!(
         "\"engine\":\"syntaks\",\"algo\":\"dfpn\",\"dfpn_nodes\":{},\"dfpn_ms\":{:.1}",

@@ -69,6 +69,22 @@ use super::*;
 
 const INF: u32 = u32::MAX;
 
+/// What an attacker's move that threatens no road costs to try, over one that
+/// does, where the search has a bound on the win's length.
+///
+/// A quiet move frees the defender to play anything, so the position after
+/// it takes many times the work to prove, and a search that prices it like a
+/// threat spends itself on quiet moves at every turn. Priced up, a win with
+/// one quiet move in it is found little later than a tak chain: on a 6x6
+/// position with a 15-ply tak-chain tinue and an 11-ply win whose second
+/// move is quiet, the search for a win within 11 found it in 329,000 nodes at
+/// this cost and not within 150 seconds at none.
+///
+/// Not applied without a bound. There it made the quiet-first corpus up to
+/// twice as slow, and a win it helps with has a tak-chain proof to start
+/// from.
+const QUIET_COST: u32 = 16;
+
 /// Deepest line followed. Lines this long are scored as a failure for the
 /// attacker, which is never stored (see the module notes on repetition).
 const MAX_PLY: usize = 96;
@@ -208,6 +224,12 @@ struct Dfpn<'a, 'b, 'c> {
     path: Vec<u64>,
     /// Whether a line was cut off at [`MAX_PLY`].
     capped: bool,
+    /// Plies a win may take. [`MAX_PLY`] unless `bounded`.
+    limit: usize,
+    /// Whether `limit` is a bound the caller asked for. A line that reaches
+    /// it then fails for good, and results are keyed by the plies left,
+    /// since what holds with five plies to go need not hold with seven.
+    bounded: bool,
 }
 
 /// The threshold to give the child picked ahead of `second`, the next best.
@@ -227,7 +249,7 @@ impl Dfpn<'_, '_, '_> {
         let mut pv = vec![first];
         let mut cur = pos.apply_move(first);
         while pv.len() < max_len && !cur.has_road(attacker) && !cur.has_road(attacker.flip()) {
-            let stored = match self.dtt.probe(self.key(&cur)) {
+            let stored = match self.dtt.probe(self.key(&cur, pv.len())) {
                 Some(e) if e.pn == 0 => Move::from_raw(e.best_move),
                 _ => None,
             };
@@ -250,14 +272,20 @@ impl Dfpn<'_, '_, '_> {
     }
 
     #[inline]
-    fn key(&self, pos: &Position) -> u64 {
-        pos.key() ^ namespace_key_mask(self.searcher.attacker, self.searcher.scope)
+    fn key(&self, pos: &Position, ply: usize) -> u64 {
+        let key = pos.key() ^ namespace_key_mask(self.searcher.attacker, self.searcher.scope);
+        if self.bounded {
+            let left = self.limit.saturating_sub(ply) as u64 + 1;
+            key ^ left.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(23)
+        } else {
+            key
+        }
     }
 
     /// Record a result for `pos`. A proof also goes into the parent module's
     /// table; a disproof that leans on a position above `ply` is not stored.
     fn settle(&mut self, pos: &Position, ply: usize, ret: Ret) -> Ret {
-        let key = self.key(pos);
+        let key = self.key(pos, ply);
         if ret.pn == 0 {
             self.dtt.store(key, 0, INF, ret.plies, ret.best_move);
             let full_key = self.searcher.tt_key(pos);
@@ -316,7 +344,12 @@ impl Dfpn<'_, '_, '_> {
 
         // Whether the attacker is threatening a road here. Only then can a
         // reply lose by leaving one, so only then is each reply asked.
-        let threat = !is_or && self.searcher.attacker_threatens_road(pos);
+        let threat_move = if is_or {
+            None
+        } else {
+            self.searcher.road_in_1_move(&pos.apply_nullmove())
+        };
+        let threat = threat_move.is_some();
 
         let mut children = Vec::with_capacity(moves.len());
         // Plies a reply already known to lose holds out for, after it.
@@ -381,20 +414,33 @@ impl Dfpn<'_, '_, '_> {
                 continue;
             }
 
-            let stored = self.dtt.probe(self.key(&next));
+            let stored = self.dtt.probe(self.key(&next, ply + 1));
             let (pn, dn, plies) = match stored {
                 Some(e) => (e.pn, e.dn, e.plies),
                 // A reply that leaves the attacker a road to complete loses
                 // at once. Asking here is what makes an AND node's proof
                 // number count its real defences, which is what steers the
                 // search toward forcing lines.
-                None if threat && self.searcher.road_in_1_move(&next).is_some() => (0, INF, 1),
+                None if threat
+                    && self
+                        .searcher
+                        .road_in_1_after_reply(&next, threat_move)
+                        .is_some() =>
+                {
+                    (0, INF, 1)
+                }
                 // An unsearched position costs more to prove the deeper it
                 // is. Without this the search follows long forcing lines far
                 // past the win: on seven known quiet tinues it cut the nodes
                 // searched by 1.2 to 20 times, and brought the bound on the
                 // win's length from as much as 55 plies to within 2 of it.
-                None => (1 + ply as u32, 1, 0),
+                None => {
+                    let quiet = is_or
+                        && self.bounded
+                        && !self.searcher.restricted()
+                        && !self.searcher.attacker_threatens_road(&next);
+                    (1 + ply as u32 + if quiet { QUIET_COST } else { 0 }, 1, 0)
+                }
             };
 
             if !is_or {
@@ -440,6 +486,10 @@ impl Dfpn<'_, '_, '_> {
                 best_move: 0,
                 rep: NO_REP,
             };
+        }
+        if self.bounded && ply >= self.limit {
+            // Out of plies: no win this way within the bound asked for.
+            return Ret::disproven(NO_REP);
         }
         if ply >= MAX_PLY {
             // "This line is too long" is about the line, not the position.
@@ -573,6 +623,22 @@ pub fn solve_dfpn<'a>(
     dtt: &mut DfpnTt,
     tt: &mut Tt,
 ) -> (DfpnResult, Stats) {
+    solve_dfpn_within(pos, limits, None, dtt, tt)
+}
+
+/// [`solve_dfpn`] for a win of at most `within` plies, where given.
+///
+/// Ask it again with a bound two below each proof it returns to shorten a
+/// win: every proof comes sooner than the ordinary search would reach that
+/// depth, and the disproof that ends the descent shows the last one was the
+/// shortest. `Disproven` then means only "none this short".
+pub fn solve_dfpn_within<'a>(
+    pos: &Position,
+    limits: &Limits<'a>,
+    within: Option<u32>,
+    dtt: &mut DfpnTt,
+    tt: &mut Tt,
+) -> (DfpnResult, Stats) {
     let attacker = pos.stm();
     if pos.has_road(attacker) || pos.has_road(attacker.flip()) {
         return (DfpnResult::Disproven, Stats::default());
@@ -583,10 +649,12 @@ pub fn solve_dfpn<'a>(
         dtt,
         path: Vec::with_capacity(64),
         capped: false,
+        limit: within.map_or(MAX_PLY, |plies| (plies as usize).min(MAX_PLY)),
+        bounded: within.is_some(),
     };
 
     // What an earlier call already settled.
-    let ret = match search.dtt.probe(search.key(pos)) {
+    let ret = match search.dtt.probe(search.key(pos, 0)) {
         Some(e) if e.pn == 0 => Ret::proven(e.plies, e.best_move),
         Some(e) if e.dn == 0 => Ret::disproven(NO_REP),
         _ => search.mid(pos, 0, INF, INF),

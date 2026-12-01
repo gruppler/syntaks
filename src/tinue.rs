@@ -42,7 +42,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[path = "tinue_dfpn.rs"]
 mod dfpn;
-pub use dfpn::{solve_dfpn, DfpnResult, DfpnTt};
+pub use dfpn::{solve_dfpn, solve_dfpn_within, DfpnResult, DfpnTt};
 
 const TT_DEFAULT_BITS: u32 = 20;
 
@@ -537,6 +537,29 @@ impl<'a, 'b> Searcher<'a, 'b> {
         found
     }
 
+    /// [`Searcher::road_in_1_move`] for a position one reply on from one where
+    /// `threat` completed a road for the same side.
+    ///
+    /// Most replies leave the threat standing, and asking that of the one
+    /// move costs a fraction of scanning for any. Only where the reply did
+    /// stop it is the position scanned for another.
+    fn road_in_1_after_reply(&mut self, pos: &Position, threat: Option<Move>) -> Option<Move> {
+        if let Some(mv) = threat
+            && pos.is_legal(mv)
+        {
+            let completes = if mv.is_spread() {
+                pos.spread_completes_road(mv)
+            } else {
+                mv.pt() != PieceType::Wall
+                    && crate::road::has_road(pos.roads(pos.stm()).with_sq(mv.sq()))
+            };
+            if completes {
+                return Some(mv);
+            }
+        }
+        self.road_in_1_move(pos)
+    }
+
     /// Does the attacker threaten to complete a road on their next move, in a
     /// position where the *defender* is to move? Asked at attacker nodes of a
     /// restricted search to decide whether a candidate move keeps the tak
@@ -903,6 +926,15 @@ impl<'a, 'b> Searcher<'a, 'b> {
 
         let mut longest: Option<(u32, Vec<Move>)> = None;
 
+        // The move the attacker is threatening to finish with, for the
+        // road-in-1 shortcut in the loop: see `road_in_1_after_reply`.
+        let shortcut = self.restricted() && depth >= 2;
+        let threat = if shortcut {
+            self.road_in_1_move(&pos.apply_nullmove())
+        } else {
+            None
+        };
+
         for &mv in &moves {
             let next = pos.apply_move(mv);
 
@@ -994,8 +1026,8 @@ impl<'a, 'b> Searcher<'a, 'b> {
             // iterative deepening reports: at depth 1 the child search bottoms
             // out at depth 0 and yields `DefenderHolds`, and this shortcut
             // must not claim a win the depth budget cannot pay for.
-            if self.restricted() && depth >= 2
-                && let Some(finish) = self.road_in_1_move(&next)
+            if shortcut
+                && let Some(finish) = self.road_in_1_after_reply(&next, threat)
             {
                 let cand_plies = 2;
                 if longest.as_ref().map_or(true, |(w, _)| cand_plies > *w) {
