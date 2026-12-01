@@ -21,7 +21,8 @@
  * SOFTWARE.
  */
 
-//! df-pn: a proof-number search for tinue over every legal move.
+//! df-pn: a proof-number search for tinue, over every legal move or over tak
+//! chains only.
 //!
 //! The iterative-deepening search in the parent module picks nodes by depth,
 //! which finds the shortest win but walks the whole tree to each depth first.
@@ -85,8 +86,8 @@ struct DfpnEntry {
     best_move: u16,
 }
 
-/// Table of proof and disproof numbers, keyed like the parent module's [`Tt`]
-/// but only ever holding full-scope results. Reuse one across calls on the
+/// Table of proof and disproof numbers, keyed like the parent module's [`Tt`],
+/// scope included. Reuse one across calls on the
 /// same position to carry on where a budget ran out.
 pub struct DfpnTt {
     entries: Vec<DfpnEntry>,
@@ -250,8 +251,7 @@ impl Dfpn<'_, '_, '_> {
 
     #[inline]
     fn key(&self, pos: &Position) -> u64 {
-        // The attacker namespace alone: this table is full scope only.
-        pos.key() ^ attacker_key_mask(self.searcher.attacker)
+        pos.key() ^ namespace_key_mask(self.searcher.attacker, self.searcher.scope)
     }
 
     /// Record a result for `pos`. A proof also goes into the parent module's
@@ -337,6 +337,11 @@ impl Dfpn<'_, '_, '_> {
                     continue;
                 }
                 if !matches!(next.count_flats(), FlatCountOutcome::None) {
+                    continue;
+                }
+                // Tak-chain scope: only moves that leave a road threat. A
+                // move that completes the road was settled above.
+                if self.searcher.restricted() && !self.searcher.attacker_threatens_road(&next) {
                     continue;
                 }
             } else {
@@ -552,12 +557,16 @@ impl Dfpn<'_, '_, '_> {
     }
 }
 
-/// Search for a forced road win for the side to move at `pos`, over every
-/// legal move, by df-pn.
+/// Search for a forced road win for the side to move at `pos` by df-pn, over
+/// the moves `limits.scope` allows the attacker.
 ///
-/// `limits.max_nodes` and `limits.cancel` bound it; `max_plies` and `scope`
-/// are not used, since this search has no depth limit and is always full
-/// scope. On [`DfpnResult::Proven`], `tt` holds the proof.
+/// `limits.max_nodes` and `limits.cancel` bound it; `max_plies` is not used,
+/// since this search has no depth limit. On [`DfpnResult::Proven`], `tt`
+/// holds the proof under the same scope.
+///
+/// Over tak chains it reaches deep wins the iterative-deepening search
+/// cannot: a 15-ply tak-chain tinue that search had not reached after 100
+/// seconds is proven here in under 4,000 nodes.
 pub fn solve_dfpn<'a>(
     pos: &Position,
     limits: &Limits<'a>,
@@ -569,12 +578,8 @@ pub fn solve_dfpn<'a>(
         return (DfpnResult::Disproven, Stats::default());
     }
 
-    let full = Limits {
-        scope: TinueScope::Full,
-        ..limits.clone()
-    };
     let mut search = Dfpn {
-        searcher: Searcher::new(attacker, &full, tt),
+        searcher: Searcher::new(attacker, limits, tt),
         dtt,
         path: Vec::with_capacity(64),
         capped: false,

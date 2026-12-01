@@ -279,7 +279,6 @@ fn solve_dfpn_one(pos: &Position, limits: &Limits<'_>, args: &Args) -> String {
 
     let shorten = Limits {
         max_plies: bound,
-        scope: TinueScope::Full,
         find_all_winners: !args.one_winner,
         ..limits.clone()
     };

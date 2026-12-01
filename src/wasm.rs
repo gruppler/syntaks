@@ -310,10 +310,11 @@ impl TinueSolver {
         self.dfpn = None;
     }
 
-    /// Prove or disprove a forced road win at `tps` over every legal move,
-    /// by df-pn. Much faster than `solve` in full scope at showing that a
-    /// win exists, but it bounds the win's length rather than finding the
-    /// shortest: see [`ProveOutcome::Proven`].
+    /// Prove or disprove a forced road win at `tps` by df-pn, over every
+    /// legal move or, with `scope` "tak-chain", over tak chains only. Much
+    /// faster than `solve` at showing that a win exists, most of all a deep
+    /// one, but it bounds the win's length rather than finding the shortest:
+    /// see [`ProveOutcome::Proven`].
     ///
     /// `max_nodes` is the budget for this call (0 / NaN / negative = none).
     /// The search has no depth limit and keeps its progress in this solver,
@@ -321,7 +322,16 @@ impl TinueSolver {
     /// and call it in a loop to report progress and to be able to stop.
     ///
     /// Returns `{ outcome: { kind, ... }, nodes }`.
-    pub fn prove(&mut self, tps: &str, size: u8, max_nodes: f64) -> JsValue {
+    pub fn prove(&mut self, tps: &str, size: u8, max_nodes: f64, scope: Option<String>) -> JsValue {
+        let scope = match parse_scope(scope) {
+            Ok(s) => s,
+            Err(message) => {
+                return to_js(&ProveResponse {
+                    outcome: ProveOutcome::Error { message },
+                    nodes: 0,
+                });
+            }
+        };
         let pos = match parse_position(tps, size) {
             Ok(p) => p,
             Err(message) => {
@@ -333,6 +343,7 @@ impl TinueSolver {
         };
         let limits = Limits {
             max_nodes: parse_max_nodes(max_nodes),
+            scope,
             ..Default::default()
         };
         let bits = self.bits;

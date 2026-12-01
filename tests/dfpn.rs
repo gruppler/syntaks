@@ -199,3 +199,116 @@ fn a_spent_budget_aborts_and_resumes() {
         assert!(rounds < 5_000, "never finished in chunks: {tps}");
     }
 }
+
+/// Prove `pos` by df-pn over tak chains only. Returns the bound, or `None`
+/// where it did not prove a win.
+fn prove_tak_chain(pos: &Position, max_nodes: u64, tt: &mut Tt, tps: &str) -> Option<u32> {
+    let mut dtt = DfpnTt::new(20);
+    let limits = Limits {
+        max_nodes,
+        scope: TinueScope::TakChain,
+        ..Default::default()
+    };
+    match solve_dfpn(pos, &limits, &mut dtt, tt).0 {
+        DfpnResult::Proven {
+            plies,
+            first_move,
+            pv,
+        } => {
+            assert_eq!(pv.first(), Some(&first_move), "pv start for {tps}");
+            let mut cur = pos.clone();
+            for &mv in &pv {
+                assert!(cur.is_legal(mv), "illegal pv move {mv} for {tps}");
+                cur = cur.apply_move(mv);
+            }
+            assert!(cur.has_road(pos.stm()), "pv ends without a road for {tps}");
+            Some(plies)
+        }
+        _ => None,
+    }
+}
+
+fn tak_chain_search(pos: &Position, max_plies: u32, tt: &mut Tt) -> Option<u32> {
+    let limits = Limits {
+        max_plies,
+        scope: TinueScope::TakChain,
+        find_all_winners: false,
+        ..Default::default()
+    };
+    match solve_with_tt(pos, &limits, tt).0 {
+        TinueResult::Tinue { plies, .. } => Some(plies),
+        _ => None,
+    }
+}
+
+/// Over tak chains, df-pn proves every win the ordinary tak-chain search
+/// finds, and every win it proves the ordinary search confirms on a table of
+/// its own, so neither is taking the other's word for it.
+#[test]
+fn tak_chain_proofs_agree_with_the_tak_chain_search() {
+    let _guard = lock_size();
+    let mut proven = 0;
+    for (size, expected, tps) in cases(PUZZLES, 0) {
+        if expected > 7 {
+            continue;
+        }
+        let pos = position(size, tps);
+        let searched = tak_chain_search(&pos, expected, &mut Tt::new(20));
+        let bound = prove_tak_chain(&pos, 5_000_000, &mut Tt::new(20), tps);
+        if let Some(plies) = searched {
+            let bound = bound.unwrap_or_else(|| panic!("df-pn missed a tak-chain win: {tps}"));
+            assert!(bound >= plies, "bound {bound} below the win's {plies}: {tps}");
+            proven += 1;
+        }
+        if let Some(bound) = bound.filter(|&b| b <= 9) {
+            let confirmed = tak_chain_search(&pos, bound, &mut Tt::new(20));
+            assert!(confirmed.is_some(), "no tak-chain win within {bound}: {tps}");
+        }
+    }
+    assert!(proven > 0, "the corpus held no tak-chain wins");
+}
+
+/// A quiet tinue's first move threatens nothing, so a tak-chain proof of the
+/// same position has to start some other way.
+#[test]
+fn tak_chain_proofs_never_start_quietly() {
+    let _guard = lock_size();
+    for line in QUIET.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(4, ' ');
+        let size: u8 = parts.next().unwrap().parse().unwrap();
+        let plies: u32 = parts.next().unwrap().parse().unwrap();
+        let quiet = parts.next().unwrap();
+        let tps = parts.next().unwrap();
+        if plies > 7 {
+            continue;
+        }
+        let pos = position(size, tps);
+        let mut dtt = DfpnTt::new(20);
+        let limits = Limits {
+            max_nodes: 200_000,
+            scope: TinueScope::TakChain,
+            ..Default::default()
+        };
+        if let DfpnResult::Proven { first_move, .. } =
+            solve_dfpn(&pos, &limits, &mut dtt, &mut Tt::new(20)).0
+        {
+            assert_ne!(first_move.to_string(), quiet, "quiet first move for {tps}");
+        }
+    }
+}
+
+/// Boris's Puzzle 4: a tak-chain tinue 15 plies long, which the ordinary
+/// tak-chain search needs minutes to reach and df-pn proves in a few
+/// thousand nodes.
+#[test]
+fn proves_a_deep_tak_chain_tinue() {
+    let _guard = lock_size();
+    let tps = "x,12,x,2,2,1/1,1221,11,x,2S,2/x,2,22C,x2,2/2,x,221,x,1211C,x/2,12S,1,1,1,11/2,2,x2,1,x 1 25";
+    let pos = position(6, tps);
+    let bound = prove_tak_chain(&pos, 100_000, &mut Tt::new(20), tps);
+    assert!(bound.is_some_and(|b| b >= 15), "{bound:?}");
+}
