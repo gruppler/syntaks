@@ -2446,7 +2446,19 @@ pub fn analyze_defenses(
             (DefenseKind::Holds, Vec::new())
         } else {
             let mut found = (DefenseKind::Holds, Vec::new());
-            let mut depth = 1;
+            // A win already in the table is taken at the depth it was proven
+            // at. Deepening up to it would search every shallower depth in
+            // full first, and where the proof came from df-pn, far past the
+            // Depth limit or over every move, that costs more than the whole
+            // budget. The length reported is then the proof's, which for a
+            // df-pn proof is a bound.
+            let known = searcher
+                .tt
+                .probe(searcher.tt_key(&next))
+                .filter(|e| (e.flags & TT_FLAG_WIN) != 0)
+                .map(|e| (e.flags & TT_VALUE_MASK) as u32)
+                .filter(|&plies| plies <= child_plies);
+            let mut depth = known.unwrap_or(1);
             while depth <= child_plies {
                 let mut line = Vec::with_capacity(depth as usize);
                 match searcher.search_attacker(&next, depth, &mut line) {
