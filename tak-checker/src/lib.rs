@@ -582,18 +582,21 @@ impl Position {
     }
 
     /// Whether the player to move, whose opponent is about to have a road,
-    /// has a move that leaves no road at once and loses on flats, there and
-    /// then or to the opponent's next move.
+    /// has a move that leaves no road at once and loses on flats to the
+    /// opponent's next move.
+    ///
+    /// A move that ends the game on flats itself, by the last piece or the
+    /// last square, is no way out: it loses on the spot, sooner than the road
+    /// does. The engine's tinue solver has it the same way.
     fn road_avoidable_on_flats(&mut self, reserves: &[(u32, u32); 2], komi: f64) -> bool {
         let loser = self.stm;
         let winner = loser ^ 1;
         let total = |(flats, caps): (u32, u32)| flats + caps;
-        let winner_left = total(self.left(winner, reserves));
         // Colors are swapped in the first two plies; and one spread covers at
         // most n - 1 empty squares, so most positions are too far from a flat
         // ending for any of this.
         if self.ply < 2
-            || (winner_left > 1 && total(self.left(loser, reserves)) > 1 && self.empties() > 2 * (self.n - 1))
+            || (total(self.left(winner, reserves)) > 1 && self.empties() > 2 * (self.n - 1))
         {
             return false;
         }
@@ -603,7 +606,7 @@ impl Position {
                 return false;
             }
             if reply.empties() == 0 || total(reply.left(loser, reserves)) == 0 {
-                return reply.leads(winner, komi);
+                return false;
             }
             // The spreads are the slow part, so they are asked last.
             let placing = reply.flat_win_by_placing(winner, reserves, komi);
@@ -616,7 +619,7 @@ impl Position {
 
 /// Whether a road the player to move is about to lose to is only there because
 /// of a flat win (a gaelet): some move of theirs stops it, but loses on flats
-/// at once or to the opponent's next move.
+/// to the opponent's next move.
 ///
 /// `tps` is the position before the loser's last move, whether that move let
 /// the road through or completed it. `komi` is in flats, player 2's, or player
